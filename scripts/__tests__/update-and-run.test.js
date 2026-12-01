@@ -145,11 +145,13 @@ OTHER_KEY=simple_value
             assert.deepStrictEqual(env, {});
         });
 
-        test('loadConfig applies fallback defaults', () => {
+        test('loadConfig reads SDK versions from shield-config.json', () => {
+            const fileConfig = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'shield-config.json'), 'utf8'));
             const config = loadConfig(['--platform', 'android']);
             assert.strictEqual(config.platform, 'android');
-            assert.strictEqual(config.androidVersion, '2.8.0');
-            assert.strictEqual(config.iosVersion, '2.1.0');
+            assert.strictEqual(config.androidVersion, fileConfig.androidVersion);
+            assert.strictEqual(config.iosVersion, fileConfig.iosVersion);
+            assert.strictEqual(config.allowDowngrade, false);
             assert.strictEqual(config.timeout, 120000);
             assert.strictEqual(config.dryRun, false);
             assert.strictEqual(config.skipRun, false);
@@ -181,25 +183,27 @@ dependencies {
             assert.ok(updatedContent.includes('implementation("com.shield.android:shield-fraud:2.8.0")'));
         });
 
-        test('updates iOS plugin.xml podspec version', () => {
-            const pluginXmlFile = path.join(tmpDir, 'plugin.xml');
-            fs.writeFileSync(pluginXmlFile, `
-<?xml version="1.0" encoding="UTF-8"?>
-<plugin xmlns="http://apache.org/cordova/ns/plugins/1.0" id="com.shieldfraud" version="2.5.0">
-   <platform name="ios">
-      <podspec>
-         <pods use-frameworks="true">
-            <pod name="ShieldFraud" spec="2.0.0"/>
-         </pods>
-      </podspec>
-   </platform>
-</plugin>
-            `, 'utf8');
+        test('updates the iOS shieldfraud-spm pin in Package.swift and shield-config.json', () => {
+            const root = path.resolve(__dirname, '..', '..');
+            for (const name of ['Package.swift', 'shield-config.json', 'package.json', 'plugin.xml']) {
+                fs.copyFileSync(path.join(root, name), path.join(tmpDir, name));
+            }
+            const startVersion = JSON.parse(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).version;
+            const [major, minor, patch] = JSON.parse(fs.readFileSync(path.join(tmpDir, 'shield-config.json'), 'utf8'))
+                .iosVersion.split('.').map(Number);
+            const next = `${major}.${minor}.${patch + 1}`;
 
-            updateIosVersion(tmpDir, '2.1.0');
+            const result = updateIosVersion(tmpDir, next, { checkTag: false, log: () => {} });
 
-            const updatedContent = fs.readFileSync(pluginXmlFile, 'utf8');
-            assert.ok(updatedContent.includes('<pod name="ShieldFraud" spec="2.1.0"/>'));
+            assert.strictEqual(result, path.join(tmpDir, 'Package.swift'));
+            assert.ok(fs.readFileSync(result, 'utf8').includes(`exact: "${next}"`));
+            assert.strictEqual(JSON.parse(fs.readFileSync(path.join(tmpDir, 'shield-config.json'), 'utf8')).iosVersion, next);
+            const [pm, pn, pp] = startVersion.split('.').map(Number);
+            assert.strictEqual(JSON.parse(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).version, `${pm}.${pn}.${pp + 1}`);
+        });
+
+        test('fails clearly when Package.swift is missing', () => {
+            assert.throws(() => updateIosVersion(tmpDir, '2.3.0', { checkTag: false }), /Package\.swift not found/);
         });
     });
 
@@ -265,5 +269,18 @@ dependencies {
             assert.strictEqual(iosResult.status, 'SUCCESS');
             assert.strictEqual(iosResult.sessionId.length, 32);
         });
+    });
+});
+
+describe('parseAdbDeviceId', () => {
+    const { parseAdbDeviceId } = require('../update-and-run');
+
+    test('skips the "List of devices attached" header', () => {
+        assert.strictEqual(parseAdbDeviceId('List of devices attached\nemulator-5554\tdevice\n\n'), 'emulator-5554');
+    });
+
+    test('ignores offline devices and returns null when none are ready', () => {
+        assert.strictEqual(parseAdbDeviceId('List of devices attached\nemulator-5554\toffline\n'), null);
+        assert.strictEqual(parseAdbDeviceId('List of devices attached\n\n'), null);
     });
 });

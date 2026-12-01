@@ -1,24 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plugin xmlns="http://apache.org/cordova/ns/plugins/1.0" xmlns:android="http://schemas.android.com/apk/res/android" id="com.shieldfraud" version="2.6.0">
    <name>ShieldFraudPlugin</name>
+   <engines>
+      <!-- iOS: ShieldFraud ships through Swift Package Manager only, which needs cordova-ios 8+. -->
+      <engine name="cordova-ios" version=">=8.0.0" />
+   </engines>
    <js-module name="ShieldFraudPlugin" src="www/js/ShieldFraudPlugin.js">
       <clobbers target="ShieldFraudPlugin" />
    </js-module>
-   <platform name="ios">
-      <podspec>
-         <config>
-            <source url="https://github.com/CocoaPods/Specs.git" />
-         </config>
-         <pods use-frameworks="true">
-            <pod name="ShieldFraud" spec="2.2.0"/>
-         </pods>
-      </podspec>
+   <!-- package="swift": cordova-ios builds the plugin from Package.swift, which
+        pulls ShieldFraud from shieldfraud-spm. No CocoaPods are used. -->
+   <platform name="ios" package="swift">
       <config-file parent="/*" target="config.xml">
          <feature name="ShieldFraudPlugin">
             <param name="ios-package" value="ShieldFraudPlugin" />
          </feature>
       </config-file>
-      <source-file src="src/ios/ShieldFraudPlugin.swift" />
    </platform>
    <platform name="android">
    <framework src="src/android/build.gradle" custom="true" type="gradleReference" />
