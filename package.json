@@ -5,6 +5,7 @@
   "main": "www/js/ShieldFraudPlugin.js",
   "files": [
     "plugin.xml",
+    "Package.swift",
     "src/",
     "www/js/",
     "README.md"
@@ -16,9 +17,17 @@
       "android"
     ]
   },
+  "engines": {
+    "cordovaDependencies": {
+      "2.7.0": {
+        "cordova-ios": ">=8.0.0"
+      }
+    }
+  },
   "scripts": {
-    "test": "node --test scripts/__tests__/*.test.js",
-    "update-and-run": "node scripts/update-and-run.js"
+    "test": "node --test scripts/__tests__/*.test.js tests/*.test.js",
+    "update-and-run": "node scripts/update-and-run.js",
+    "set-ios-sdk": "node scripts/set-ios-sdk-version.js"
   },
   "keywords": [
     "ecosystem:cordova",

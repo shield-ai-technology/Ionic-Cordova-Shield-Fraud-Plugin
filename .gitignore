@@ -38,3 +38,8 @@ src/android/build/
 shield-output.json
 example/www/js/env.js
 example/*.tgz
+
+# Swift Package Manager (created by Xcode when the plugin is linked)
+.swiftpm/
+.build/
+Package.resolved
