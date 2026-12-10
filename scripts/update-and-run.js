@@ -9,6 +9,7 @@
  *   --iosVersion <version>         (default: from shield-config.json or '2.1.0')
  *   --dry-run                      (simulate without running builds or boot commands)
  *   --skip-run                     (update versions/links/credentials without booting/running)
+ *   --allow-downgrade              (allow an iOS SDK version lower than the Package.swift pin)
  *   --timeout <ms>                 (verification timeout in milliseconds, default: 120000)
  *   --examplePath <path>           (path to example app, default: ../../ionicexample)
  *   --help, -h                     (show usage guide)
@@ -18,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, execSync } = require('child_process');
 const os = require('os');
+const { filesFor, setIosSdkVersion } = require('./set-ios-sdk-version');
 
 const SESSION_ID_REGEX = /\b[a-fA-F0-9]{32}\b/;
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -118,6 +120,7 @@ function loadConfig(cliArgs = []) {
         androidVersion: parsedArgs.androidVersion || fileConfig.androidVersion || '2.8.0',
         iosVersion: parsedArgs.iosVersion || fileConfig.iosVersion || '2.1.0',
         dryRun: Boolean(parsedArgs.dryRun),
+        allowDowngrade: Boolean(parsedArgs.allowDowngrade),
         skipRun: Boolean(parsedArgs.skipRun),
         timeout: parsedArgs.timeout ? parseInt(parsedArgs.timeout, 10) : 120000,
         examplePath,
@@ -140,6 +143,8 @@ function parseCliArgs(args) {
             result.dryRun = true;
         } else if (arg === '--skip-run') {
             result.skipRun = true;
+        } else if (arg === '--allow-downgrade') {
+            result.allowDowngrade = true;
         } else if (arg === '--platform') {
             result.platform = args[++i];
         } else if (arg.startsWith('--platform=')) {
@@ -192,21 +197,52 @@ function updateAndroidVersion(pluginRootDir, version) {
 }
 
 /**
- * Update iOS native dependency version in plugin.xml
+ * Update the iOS native dependency version. ShieldFraud iOS ships through Swift
+ * Package Manager only (no CocoaPod from 2.3.0), so the version is the
+ * shieldfraud-spm pin in Package.swift (kept in sync with shield-config.json,
+ * and the plugin version is bumped when the SDK version changes).
  */
-function updateIosVersion(pluginRootDir, version) {
-    const pluginXmlFile = path.join(pluginRootDir, 'plugin.xml');
-    if (!fs.existsSync(pluginXmlFile)) {
-        throw new Error(`plugin.xml not found at ${pluginXmlFile}`);
+function updateIosVersion(pluginRootDir, version, options = {}) {
+    const files = filesFor(pluginRootDir);
+    if (!fs.existsSync(files.packageSwift)) {
+        throw new Error(`Package.swift not found at ${files.packageSwift}`);
     }
-    let content = fs.readFileSync(pluginXmlFile, 'utf8');
-    const regex = /(<pod\s+name="ShieldFraud"\s+spec=")([^"]*)(")/g;
-    if (!regex.test(content)) {
-        throw new Error('Could not find <pod name="ShieldFraud" spec="..." /> in plugin.xml');
+    setIosSdkVersion(version, {
+        files,
+        checkTag: options.checkTag !== false,
+        allowDowngrade: Boolean(options.allowDowngrade),
+        bumpPlugin: options.bumpPlugin !== false,
+        log: options.log || ((line) => console.log(`[Update]${line}`))
+    });
+    return files.packageSwift;
+}
+
+/**
+ * Remove the plugin's entries from the app's CordovaPlugins Swift package.
+ *
+ * cordova-ios 8 does not remove the entry of a plugin installed with --link:
+ * it records the link target (the plugin root) on add, but looks for
+ * plugins/<id> on remove. Re-linking then adds a second entry and Xcode fails
+ * with "Conflicting identity". Copied installs are not affected. Returns the
+ * number of entries removed.
+ */
+function removeSwiftPackageReferences(examplePath, pluginId = 'com.shieldfraud') {
+    const packageSwift = path.join(examplePath, 'platforms', 'ios', 'packages', 'cordova-ios-plugins', 'Package.swift');
+    if (!fs.existsSync(packageSwift)) {
+        return 0;
     }
-    content = content.replace(regex, `$1${version}$3`);
-    fs.writeFileSync(pluginXmlFile, content, 'utf8');
-    return pluginXmlFile;
+    const id = pluginId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const entry = new RegExp(
+        `\\n?package\\.dependencies\\.append\\(\\.package\\(name: "${id}", path: "[^"]*"\\)\\)\\n` +
+            `package\\.targets\\.first\\?\\.dependencies\\.append\\(\\.product\\(name: "${id}", package: "${id}"\\)\\)\\n?`,
+        'g'
+    );
+    const content = fs.readFileSync(packageSwift, 'utf8');
+    const removed = (content.match(entry) || []).length;
+    if (removed > 0) {
+        fs.writeFileSync(packageSwift, content.replace(entry, ''), 'utf8');
+    }
+    return removed;
 }
 
 /**
@@ -262,12 +298,17 @@ function syncPluginWithExampleApp(examplePath, pluginRootDir, options = {}) {
     }
 
     // Always re-install the plugin: cordova prepare does not refresh the plugin JS copied
-    // into platforms/*/platform_www, nor the iOS pods.json/Podfile generated from plugin.xml.
+    // into platforms/*/platform_www, nor the plugin's Swift package reference in
+    // platforms/ios/packages/cordova-ios-plugins/Package.swift.
     try {
         execSync('cordova plugin rm com.shieldfraud --nosave', { cwd: examplePath, stdio: 'pipe' });
         console.log('[Sync] Removed existing plugin from example app');
     } catch (e) {
         console.warn('[Sync] Plugin not removed (may not be installed yet):', e.message);
+    }
+    const staleReferences = removeSwiftPackageReferences(examplePath);
+    if (staleReferences > 0) {
+        console.log(`[Sync] Removed ${staleReferences} stale iOS Swift package reference(s) left by the linked plugin`);
     }
 
     // --link avoids copying the plugin root, which contains example/ and would recurse
@@ -484,6 +525,15 @@ function findAndroidEmulatorBinary() {
 /**
  * Discover or Boot Android Emulator
  */
+/**
+ * First ready device serial from `adb devices` output, skipping the
+ * "List of devices attached" header and offline/unauthorized devices.
+ */
+function parseAdbDeviceId(output) {
+    const match = String(output || '').match(/^(\S+)\s+device\s*$/m);
+    return match ? match[1] : null;
+}
+
 async function discoverOrBootAndroidEmulator(options = {}) {
     if (options.dryRun) {
         return { deviceId: 'emulator-5554-DRY-RUN', wasBooted: true };
@@ -542,8 +592,7 @@ async function discoverOrBootAndroidEmulator(options = {}) {
         } catch (wifiErr) {}
 
         const finalAdbDevices = execSync('adb devices', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-        const match = finalAdbDevices.match(/(\S+)\s+device/);
-        const deviceId = match ? match[1] : 'emulator-5554';
+        const deviceId = parseAdbDeviceId(finalAdbDevices) || 'emulator-5554';
 
         return { deviceId, wasBooted: false };
     } catch (e) {
@@ -939,6 +988,7 @@ Options:
   --iosVersion <version>         iOS SDK version (default: 2.1.0)
   --dry-run                      Simulate execution without running builds
   --skip-run                     Update versions and example app without device boot
+  --allow-downgrade              Allow an iOS SDK version lower than the Package.swift pin
   --timeout <ms>                 Timeout in milliseconds for verification (default: 120000)
   --examplePath <path>           Path to example app (default: ../../ionicexample)
   --siteId <id>                  SHIELD Site ID override
@@ -966,8 +1016,11 @@ Options:
     console.log('[Update] Updating Android build.gradle...');
     updateAndroidVersion(PLUGIN_ROOT, config.androidVersion);
 
-    console.log('[Update] Updating iOS plugin.xml podspec...');
-    updateIosVersion(PLUGIN_ROOT, config.iosVersion);
+    console.log('[Update] Updating iOS Package.swift (shieldfraud-spm pin)...');
+    updateIosVersion(PLUGIN_ROOT, config.iosVersion, {
+        checkTag: !config.dryRun,
+        allowDowngrade: config.allowDowngrade
+    });
 
     // Step 3: Sibling example app sync & credentials injection
     if (fs.existsSync(config.examplePath)) {
@@ -1062,11 +1115,13 @@ module.exports = {
     loadConfig,
     updateAndroidVersion,
     updateIosVersion,
+    removeSwiftPackageReferences,
     syncPluginWithExampleApp,
     injectCredentialsAndInit,
     restoreCredentialsBackup,
     discoverOrBootIosSimulator,
     discoverOrBootAndroidEmulator,
+    parseAdbDeviceId,
     runAndroidVerification,
     runIosVerification,
     extractSessionId,
