@@ -39,6 +39,18 @@ test("names the Swift package product after the plugin id, as cordova-ios requir
     assert.match(packageSwift, new RegExp(`\\.library\\(name: "${pluginId.replace(/\./g, "\\.")}"`));
 });
 
+test("also names a product after the npm package, as Capacitor SPM requires", () => {
+    assert.match(packageSwift, new RegExp(`\\.library\\(name: "${packageJson.name}", targets: \\["ShieldFraudPlugin"\\]\\)`));
+});
+
+test("survives the Capacitor 7/8 cap sync rewrite of the cordova-ios dependency", () => {
+    // Same text edit as @capacitor/cli 7.x/8.x dist/ios/update.js: the first "apache"
+    // in the file, then every "cordova-ios". The first match must be the dependency URL.
+    const rewritten = packageSwift.replace("apache", "ionic-team").replaceAll("cordova-ios", "capacitor-swift-pm");
+    assert.match(rewritten, /\.package\(url: "https:\/\/github\.com\/ionic-team\/capacitor-swift-pm\.git", branch: "master"\)/);
+    assert.doesNotMatch(rewritten, /github\.com\/apache\//);
+});
+
 test("depends on cordova-ios on one line so copied installs are rewritten to the local platform copy", () => {
     // cordova-ios rewrites /package\(.+cordova-ios.+\)/ (single line) on non-linked installs.
     // Exact form from the official Cordova iOS plugin guide.
