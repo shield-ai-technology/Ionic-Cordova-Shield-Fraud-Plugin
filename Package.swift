@@ -32,7 +32,7 @@ let package = Package(
         .package(url: "https://github.com/apache/cordova-ios.git", branch: "master"),
         .package(
             url: "https://github.com/shield-ai-technology/shieldfraud-spm.git",
-            exact: "2.2.0"
+            exact: "2.3.0"
         )
     ],
     targets: [
